@@ -1,8 +1,10 @@
-// hello bootybutt! 
-// this is a second comment
 const COLS = 10;
 const ROWS = 20;
-const CELL = 30;
+const MOSAIC_SRC = "/mosaic.png";
+const CELL_H_MIN = 22;
+const CELL_H_MAX = 48;
+const UI_RESERVE_PX = 220;
+const CELL_PAD = 2;
 
 const COLORS = [
   null,
@@ -60,7 +62,11 @@ const ctx = canvas.getContext("2d");
 const scoreEl = document.getElementById("score");
 const statusEl = document.getElementById("status");
 
+let CELL_ASPECT = 1.5;
+let CELL_W = 45;
+let CELL_H = 30;
 let board;
+let boardTile;
 let piece;
 let score;
 let gameOver;
@@ -68,8 +74,74 @@ let dropInterval = 800;
 let lastDrop = 0;
 let animId;
 
+let mosaicImg = null;
+let mosaicReady = false;
+let mosaicCrop = null;
+
+function computeMosaicCrop(img) {
+  return {
+    x: 0,
+    y: 0,
+    w: img.width,
+    h: img.height,
+    tileW: img.width / COLS,
+    tileH: img.height / ROWS,
+  };
+}
+
+function loadMosaic() {
+  const img = new Image();
+  img.onload = () => {
+    mosaicImg = img;
+    mosaicCrop = computeMosaicCrop(img);
+    mosaicReady = true;
+    CELL_ASPECT = img.width / COLS / (img.height / ROWS);
+    resizeBoard();
+    draw();
+  };
+  img.onerror = () => {
+    mosaicReady = false;
+  };
+  img.src = MOSAIC_SRC;
+}
+
+function clamp(n, min, max) {
+  return Math.max(min, Math.min(max, n));
+}
+
+function resizeBoard() {
+  const maxW = window.innerWidth * 0.95;
+  const maxH = (window.innerHeight - UI_RESERVE_PX) * 0.88;
+
+  CELL_H = clamp(Math.floor(maxH / ROWS), CELL_H_MIN, CELL_H_MAX);
+  CELL_W = CELL_H * CELL_ASPECT;
+
+  if (COLS * CELL_W > maxW) {
+    CELL_W = Math.floor(maxW / COLS);
+    CELL_H = CELL_W / CELL_ASPECT;
+  }
+
+  canvas.width = COLS * CELL_W;
+  canvas.height = ROWS * CELL_H;
+}
+
+let resizeTimer;
+function onResize() {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    resizeBoard();
+    draw();
+  }, 100);
+}
+
+function emptyBoardTiles() {
+  return Array.from({ length: ROWS }, () => Array(COLS).fill(null));
+}
+
 function emptyBoard() {
-  return Array.from({ length: ROWS }, () => Array(COLS).fill(0));
+  board = Array.from({ length: ROWS }, () => Array(COLS).fill(0));
+  boardTile = emptyBoardTiles();
+  return board;
 }
 
 function rotateMatrix(matrix) {
@@ -133,7 +205,10 @@ function merge() {
       if (!shape[r][c]) continue;
       const br = piece.row + r;
       const bc = piece.col + c;
-      if (br >= 0) board[br][bc] = shape[r][c];
+      if (br >= 0) {
+        board[br][bc] = shape[r][c];
+        boardTile[br][bc] = { srcCol: bc, srcRow: br };
+      }
     }
   }
 }
@@ -143,7 +218,9 @@ function clearLines() {
   for (let r = ROWS - 1; r >= 0; r--) {
     if (board[r].every((cell) => cell !== 0)) {
       board.splice(r, 1);
+      boardTile.splice(r, 1);
       board.unshift(Array(COLS).fill(0));
+      boardTile.unshift(Array(COLS).fill(null));
       cleared++;
       r++;
     }
@@ -205,10 +282,45 @@ function hardDrop() {
   while (moveDown()) {}
 }
 
-function drawCell(x, y, colorIndex) {
-  const color = COLORS[colorIndex];
-  ctx.fillStyle = color;
-  ctx.fillRect(x * CELL + 1, y * CELL + 1, CELL - 2, CELL - 2);
+function cellRect(x, y) {
+  const pad = CELL_PAD / 2;
+  return {
+    dx: x * CELL_W + pad,
+    dy: y * CELL_H + pad,
+    dw: CELL_W - CELL_PAD,
+    dh: CELL_H - CELL_PAD,
+  };
+}
+
+function drawActiveCell(x, y, colorIndex) {
+  const { dx, dy, dw, dh } = cellRect(x, y);
+  ctx.fillStyle = COLORS[colorIndex];
+  ctx.fillRect(dx, dy, dw, dh);
+}
+
+function drawLockedCell(x, y, colorIndex) {
+  const tile = boardTile[y][x];
+  const { dx, dy, dw, dh } = cellRect(x, y);
+
+  if (mosaicReady && tile && mosaicCrop) {
+    const sx = mosaicCrop.x + tile.srcCol * mosaicCrop.tileW;
+    const sy = mosaicCrop.y + tile.srcRow * mosaicCrop.tileH;
+    ctx.drawImage(
+      mosaicImg,
+      sx,
+      sy,
+      mosaicCrop.tileW,
+      mosaicCrop.tileH,
+      dx,
+      dy,
+      dw,
+      dh
+    );
+    return;
+  }
+
+  ctx.fillStyle = COLORS[colorIndex];
+  ctx.fillRect(dx, dy, dw, dh);
 }
 
 function draw() {
@@ -218,8 +330,8 @@ function draw() {
   ctx.strokeStyle = "#2a2a3a";
   for (let r = 0; r < ROWS; r++) {
     for (let c = 0; c < COLS; c++) {
-      ctx.strokeRect(c * CELL, r * CELL, CELL, CELL);
-      if (board[r][c]) drawCell(c, r, board[r][c]);
+      ctx.strokeRect(c * CELL_W, r * CELL_H, CELL_W, CELL_H);
+      if (board[r][c]) drawLockedCell(c, r, board[r][c]);
     }
   }
 
@@ -230,7 +342,7 @@ function draw() {
         if (!shape[r][c]) continue;
         const br = piece.row + r;
         const bc = piece.col + c;
-        if (br >= 0) drawCell(bc, br, shape[r][c]);
+        if (br >= 0) drawActiveCell(bc, br, shape[r][c]);
       }
     }
   }
@@ -247,7 +359,7 @@ function tick(timestamp) {
 
 function restart() {
   cancelAnimationFrame(animId);
-  board = emptyBoard();
+  emptyBoard();
   score = 0;
   gameOver = false;
   dropInterval = 800;
@@ -304,4 +416,7 @@ document.addEventListener("keydown", (e) => {
 
 document.getElementById("flip-btn").addEventListener("click", flipPiece);
 
+resizeBoard();
+loadMosaic();
+window.addEventListener("resize", onResize);
 restart();
